@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -324,6 +325,8 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
     var manual by remember { mutableStateOf(locPrefs.getBoolean("loc_manual", false)) }
     var showManual by remember { mutableStateOf(false) }
     var showWeather by remember { mutableStateOf(false) }
+    val conData = remember { loadConData(ctx) }
+    var showLines by remember { mutableStateOf(locPrefs.getBoolean("con_lines", true)) }
     var manLat by remember { mutableStateOf("") }
     var manLon by remember { mutableStateOf("") }
     var manErr by remember { mutableStateOf("") }
@@ -650,7 +653,8 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                                     "magnitude " + s.mag + "\nalt " + alt + DEG + "   az " + az.roundToInt() + DEG
                             }
                         }
-                        selected = if (best < Float.MAX_VALUE) Triple(title, detail, kind) else null
+                        // tap the same object again to close the card
+                        selected = if (best < Float.MAX_VALUE && selected?.first != title) Triple(title, detail, kind) else null
                     }
                 }
                 .pointerInput(Unit) {
@@ -704,6 +708,51 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 }
             }
 
+            // daylight sky: tint the map as the Sun climbs (never over the camera view)
+            val sunB = bodies.planets.firstOrNull { it.name.equals("sun", ignoreCase = true) }
+            val day: Float = if (arOn || sunB == null) 0f else ((sunB.alt + 12.0) / 18.0).coerceIn(0.0, 1.0).toFloat()
+            if (day > 0f) {
+                drawRect(Color(0xFF2F6FB8).copy(alpha = 0.88f * day))
+            }
+
+            // constellation lines and names
+            val cd0 = conData
+            val laL = lat
+            val loL = lon
+            if (showLines && cd0 != null && laL != null && loL != null) {
+                conVectors(cd0, laL, loL, System.currentTimeMillis())
+                val cv = cd0.vec
+                java.util.Arrays.fill(cd0.sumX, 0f)
+                java.util.Arrays.fill(cd0.sumY, 0f)
+                java.util.Arrays.fill(cd0.cnt, 0)
+                val lineCol = cyan.copy(alpha = 0.38f)
+                for (sg in cd0.segStart.indices) {
+                    val st = cd0.segStart[sg]
+                    val ln = cd0.segLen[sg]
+                    val ci = cd0.conOf[sg]
+                    var have = false
+                    var ppx = 0f
+                    var ppy = 0f
+                    for (k in 0 until ln) {
+                        val pi = st + k
+                        val tu = cv[3 * pi + 2]
+                        if (tu < 0f || !cam.project(cv[3 * pi], cv[3 * pi + 1], tu)) {
+                            have = false
+                            continue
+                        }
+                        val cx = cam.outX
+                        val cy = cam.outY
+                        if (have) drawLine(lineCol, Offset(ppx, ppy), Offset(cx, cy), strokeWidth = 1.3f * density)
+                        ppx = cx
+                        ppy = cy
+                        have = true
+                        cd0.sumX[ci] += cx
+                        cd0.sumY[ci] += cy
+                        cd0.cnt[ci] += 1
+                    }
+                }
+            }
+
             // stars
             val n = stars.size
             for (i in 0 until n) {
@@ -715,6 +764,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                     continue
                 }
                 val m = stars[i].mag
+                if (day > 0f && m > 6f - 6.5f * day) { vis[i] = false; continue }
                 val r = max(0.7f, 3.4f - 0.45f * m) * density
                 val a = (1.0f - 0.09f * m).coerceIn(0.35f, 1f)
                 if (m < 1.0f) {
@@ -733,10 +783,35 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             textPaint.color = ink.copy(alpha = 0.8f).toArgb()
             for (i in 0 until n) {
                 val s = stars[i]
-                if (vis[i] && s.mag <= 2.3f && s.name.isNotEmpty()) {
+                if (vis[i] && s.mag <= 2.3f && s.name.isNotEmpty() &&
+                    !(py[i] < 140f * density && px[i] > w * 0.2f && px[i] < w * 0.8f)
+                ) {
                     drawContext.canvas.nativeCanvas.drawText(
                         s.name, px[i] + 8f * density, py[i] - 6f * density, textPaint
                     )
+                }
+            }
+
+            // constellation names (after star names, so we can keep clear of them)
+            if (showLines && cd0 != null) {
+                textPaint.textAlign = android.graphics.Paint.Align.CENTER
+                textPaint.isFakeBoldText = false
+                textPaint.textSize = 11f * density
+                textPaint.color = cyan.copy(alpha = 0.6f).toArgb()
+                for (ci in cd0.names.indices) {
+                    val c = cd0.cnt[ci]
+                    if (c < 3) continue
+                    val lx = cd0.sumX[ci] / c
+                    var ly = cd0.sumY[ci] / c
+                    var hit = false
+                    for (i in 0 until n) {
+                        if (vis[i] && stars[i].mag <= 2.3f && stars[i].name.isNotEmpty() &&
+                            kotlin.math.abs(px[i] + 30f * density - lx) < 70f * density &&
+                            kotlin.math.abs(py[i] - ly) < 14f * density
+                        ) { hit = true; break }
+                    }
+                    if (hit) ly += 20f * density
+                    drawContext.canvas.nativeCanvas.drawText(cd0.names[ci].uppercase(), lx, ly, textPaint)
                 }
             }
 
@@ -754,10 +829,19 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 val label = b.name.replaceFirstChar { it.uppercase() }
                 drawCircle(col.copy(alpha = 0.18f), rad * 2.2f * density, Offset(cam.outX, cam.outY))
                 drawCircle(col, rad * density, Offset(cam.outX, cam.outY))
+                textPaint.textAlign = android.graphics.Paint.Align.LEFT
+                textPaint.isFakeBoldText = false
+                textPaint.textSize = 12f * density
                 textPaint.color = col.toArgb()
-                drawContext.canvas.nativeCanvas.drawText(
-                    label, cam.outX + (rad + 5f) * density, cam.outY - 4f * density, textPaint
-                )
+                val plx = cam.outX + (rad + 5f) * density
+                var ply = cam.outY - 4f * density
+                for (i in 0 until n) {
+                    if (vis[i] && stars[i].mag <= 2.3f && stars[i].name.isNotEmpty() &&
+                        kotlin.math.abs(px[i] + 8f * density - plx) < 70f * density &&
+                        kotlin.math.abs(py[i] - 6f * density - ply) < 12f * density
+                    ) { ply += 16f * density; break }
+                }
+                drawContext.canvas.nativeCanvas.drawText(label, plx, ply, textPaint)
                 markers.add(
                     Marker(cam.outX, cam.outY, label,
                         (if (lname == "sun" || lname == "moon") "" else "Planet\n") +
@@ -794,6 +878,12 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             drawCircle(ink.copy(alpha = 0.3f), 18f * density, Offset(w / 2f, h / 2f), style = Stroke(1.2f * density))
         }
 
+        // soft shade behind the top bar so buttons stay readable
+        Box(
+            Modifier.fillMaxWidth().height(170.dp).background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xCC050816), Color.Transparent))
+            )
+        )
         // top bar
         Column(Modifier.fillMaxWidth().systemBarsPadding().padding(horizontal = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -854,6 +944,12 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             Text(hud, color = ink, style = MaterialTheme.typography.titleMedium)
             Text(locNote, color = dim, style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.clickable { manLat = lat?.toString() ?: ""; manLon = lon?.toString() ?: ""; showManual = true })
+            Text(if (showLines) "Constellation lines: on" else "Constellation lines: off", color = cyan,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.clickable {
+                    showLines = !showLines
+                    locPrefs.edit().putBoolean("con_lines", showLines).apply()
+                })
         }
         }
         if (showWeather) WeatherDialog(lat, lon) { showWeather = false }
@@ -869,6 +965,9 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 Text(status, color = dim, style = MaterialTheme.typography.bodyMedium)
             }
             selected?.let { (t, d, k) ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+                    TextButton(onClick = { selected = null }) { Text("Close", color = dim) }
+                }
                 Surface(
                     color = card.copy(alpha = 0.94f),
                     shape = RoundedCornerShape(16.dp),

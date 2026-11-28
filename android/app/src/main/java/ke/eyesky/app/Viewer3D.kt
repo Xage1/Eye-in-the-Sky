@@ -12,6 +12,8 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -322,7 +324,17 @@ void main() {
     vec4 t = texture2D(uTex, vUV);
     vec3 col;
     float alpha = 1.0;
-    if (uKind > 5.5) {
+    if (uKind > 6.5) {
+        vec3 L = normalize(uLight);
+        float ndl = dot(N, L);
+        float lit = smoothstep(-0.04, 0.22, ndl);
+        float n1 = noise(vPos * 5.0);
+        float n2 = noise(vPos * 17.0);
+        float n3 = noise(vPos * 43.0);
+        float g = 0.62 + 0.45 * n1 + 0.22 * n2 + 0.12 * n3;
+        g *= 1.0 - 0.28 * smoothstep(0.62, 0.72, noise(vPos * 13.0));
+        col = uStar * g * (uAmbient + (1.0 - uAmbient) * lit);
+    } else if (uKind > 5.5) {
         vec3 L = normalize(uLight);
         float diff = max(dot(N, L), 0.0);
         vec3 H = normalize(L + V);
@@ -424,6 +436,33 @@ class SphereRenderer(
     @Volatile var pitch = 12f
     @Volatile var zoom = 1f
     @Volatile var autoSpin = true
+    @Volatile var timeScale = 1.0
+    @Volatile var sysYaw = 0f
+    @Volatile var moonLabels: List<MoonLabel> = emptyList()
+    private val moonDefs = MoonOrbits.moonsOf(spec.key)
+    val zoomMax = if (moonDefs.isNotEmpty()) 3.4f else 2.4f
+    val zoomMin = if (moonDefs.isNotEmpty()) 0.3f else 0.45f
+    private var simMs = System.currentTimeMillis().toDouble()
+    private var moonSphere: Mesh? = null
+    private var texNeutral = 0
+    private var viewW = 1
+    private var viewH = 1
+    private val frameMv = FloatArray(16)
+    private val vIn = FloatArray(4)
+    private val vOut = FloatArray(4)
+    private val vClip = FloatArray(4)
+    private val orbitBufs: List<FloatBuffer> by lazy {
+        moonDefs.map { d ->
+            val p = MoonOrbits.orbitPath(d, 120)
+            val q = FloatArray(p.size)
+            var i = 0
+            while (i + 2 < p.size) {
+                q[i] = p[i]; q[i + 1] = p[i + 2]; q[i + 2] = -p[i + 1]
+                i += 3
+            }
+            floatBuf(q)
+        }
+    }
 
     private var prog = 0
     private var haloProg = 0
@@ -527,10 +566,12 @@ class SphereRenderer(
         prog = link(VERT, FRAG)
         haloProg = link(HALO_VERT, HALO_FRAG)
         sphere = buildSphere(96, 192)
+        moonSphere = buildSphere(24, 48)
         if (spec.rings) ring = buildRing(192, 1.24f, 2.27f)
         quad = floatBuf(floatArrayOf(-2f, -2f, 2f, -2f, -2f, 2f, 2f, 2f))
         texBody = loadTexture(spec.texture)
         texSky = loadTexture("milkyway.jpg")
+        texNeutral = loadTexture(null)
         if (spec.rings) texRing = loadTexture("saturn_ring.png")
         if (spec.kind == 5f) {
             boxMesh = buildBox()
@@ -548,7 +589,14 @@ class SphereRenderer(
         val halfV = Math.toRadians(fovV / 2.0)
         val halfH = atan(tan(halfV) * aspect)
         val half = min(halfV, halfH)
-        val extent = if (spec.kind == 5f) (if (spec.key == "iss") 6.0 else 3.4) else if (spec.rings) 2.4 else 1.15
+        viewW = width
+        viewH = height
+        val moonExt = if (moonDefs.isEmpty()) 0.0 else
+            (MoonOrbits.displayDist(moonDefs.maxOf { it.aKm * (1.0 + it.e) } / (MoonOrbits.planetRadiusKm[spec.key] ?: 1.0)) * 0.8).coerceIn(2.6, 5.0)
+        val extent = maxOf(
+            if (spec.kind == 5f) (if (spec.key == "iss") 6.0 else 3.4) else if (spec.rings) 2.4 else 1.15,
+            moonExt
+        )
         baseDist = (extent / sin(half)).toFloat()
     }
 
@@ -652,11 +700,76 @@ class SphereRenderer(
         }
     }
 
+    /** Orbit rings, moons and their screen labels. Scene unit = planet radius, planet north = +Y. */
+    private fun drawMoons(base: FloatArray) {
+        if (moonDefs.isEmpty()) return
+        val ms = moonSphere ?: return
+        System.arraycopy(base, 0, frameMv, 0, 16)
+        Matrix.rotateM(frameMv, 0, sysYaw, 0f, 1f, 0f)
+
+        // orbit rings
+        System.arraycopy(frameMv, 0, mv, 0, 16)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE)
+        bind(texNeutral, 4f, 1f, 0.3f, null)
+        val aPos = GLES20.glGetAttribLocation(prog, "aPos")
+        val aNormal = GLES20.glGetAttribLocation(prog, "aNormal")
+        val aUV = GLES20.glGetAttribLocation(prog, "aUV")
+        if (aNormal >= 0) GLES20.glDisableVertexAttribArray(aNormal)
+        if (aUV >= 0) GLES20.glDisableVertexAttribArray(aUV)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glDepthMask(false)
+        for (b in orbitBufs) {
+            b.position(0)
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 12, b)
+            GLES20.glDrawArrays(GLES20.GL_LINE_STRIP, 0, 121)
+        }
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
+
+        // moons
+        val pr = MoonOrbits.planetRadiusKm[spec.key] ?: 1.0
+        val labels = ArrayList<MoonLabel>()
+        val cx = frameMv[12]
+        val cy = frameMv[13]
+        val cz = frameMv[14]
+        for (m in MoonOrbits.positions(spec.key, simMs.toLong())) {
+            val d = m.def
+            val r = 0.05f + 0.45f * sqrt((d.radiusKm / pr).toFloat())
+            System.arraycopy(frameMv, 0, mv, 0, 16)
+            Matrix.translateM(mv, 0, m.x, m.z, -m.y)
+            Matrix.scaleM(mv, 0, r, r, r)
+            bind(texNeutral, 7f, 0.07f, 1f, null)
+            val c = d.color
+            GLES20.glUniform3f(
+                uni("uStar"),
+                (((c shr 16) and 255) / 255f * 1.3f).coerceAtMost(1f),
+                (((c shr 8) and 255) / 255f * 1.3f).coerceAtMost(1f),
+                ((c and 255) / 255f * 1.3f).coerceAtMost(1f)
+            )
+            drawMesh(ms)
+
+            vIn[0] = m.x; vIn[1] = m.z; vIn[2] = -m.y; vIn[3] = 1f
+            Matrix.multiplyMV(vOut, 0, frameMv, 0, vIn, 0)
+            Matrix.multiplyMV(vClip, 0, proj, 0, vOut, 0)
+            if (vClip[3] > 0.01f) {
+                val sx = (vClip[0] / vClip[3] * 0.5f + 0.5f) * viewW
+                val sy = (1f - (vClip[1] / vClip[3] * 0.5f + 0.5f)) * viewH
+                val dx = vOut[0] - cx
+                val dy = vOut[1] - cy
+                val hidden = vOut[2] < cz && sqrt(dx * dx + dy * dy) < 1.0f
+                labels.add(MoonLabel(d.name, sx, sy, !hidden))
+            }
+        }
+        moonLabels = labels
+    }
+
     override fun onDrawFrame(gl: GL10?) {
         val now = System.nanoTime()
         val dt = ((now - last) / 1.0e9f).coerceAtMost(0.1f)
         last = now
         time += dt
+        simMs = if (timeScale == 1.0) System.currentTimeMillis().toDouble() else simMs + dt * 1000.0 * timeScale
         if (autoSpin) yaw += spec.spinDegPerSec * dt
         val dist = baseDist * zoom
 
@@ -696,6 +809,7 @@ class SphereRenderer(
         val ambient = if (spec.key == "moon") 0.04f else 0.07f
         bind(texBody, spec.kind, ambient, 1f, atm)
         drawMesh(sphere)
+        drawMoons(ringMv)
 
         // Saturn's rings
         val r = ring
@@ -716,13 +830,16 @@ fun BodyView(
     spec: BodySpec,
     starColor: FloatArray,
     moonPhase: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    timeScale: Double = 1.0,
+    onMoonTap: ((String) -> Unit)? = null
 ) {
     val ctx = LocalContext.current
     val renderer = remember(spec.key) {
         SphereRenderer(ctx.applicationContext, spec, starColor, moonPhase)
     }
     renderer.starColor = starColor
+    renderer.timeScale = timeScale
     val glRef = remember { arrayOfNulls<GLSurfaceView>(1) }
 
     DisposableEffect(renderer) {
@@ -738,6 +855,7 @@ fun BodyView(
         }
     }
 
+    Box(modifier) {
     AndroidView(
         factory = { c ->
             GLSurfaceView(c).apply {
@@ -749,7 +867,7 @@ fun BodyView(
 
                 val scale = ScaleGestureDetector(c, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                     override fun onScale(d: ScaleGestureDetector): Boolean {
-                        renderer.zoom = (renderer.zoom / d.scaleFactor).coerceIn(0.45f, 2.4f)
+                        renderer.zoom = (renderer.zoom / d.scaleFactor).coerceIn(renderer.zoomMin, renderer.zoomMax)
                         return true
                     }
                 })
@@ -768,6 +886,7 @@ fun BodyView(
                             if (e.pointerCount == 1 && !scale.isInProgress) {
                                 if (lastCount != 1) { lx = e.x; ly = e.y }
                                 renderer.yaw += (e.x - lx) * 0.35f
+                                renderer.sysYaw += (e.x - lx) * 0.35f
                                 renderer.pitch = (renderer.pitch + (e.y - ly) * 0.35f).coerceIn(-85f, 85f)
                                 lx = e.x; ly = e.y
                             }
@@ -782,6 +901,8 @@ fun BodyView(
                 }
             }
         },
-        modifier = modifier
+        modifier = Modifier.fillMaxSize()
     )
+    if (onMoonTap != null) MoonChips(renderer, onMoonTap)
+    }
 }

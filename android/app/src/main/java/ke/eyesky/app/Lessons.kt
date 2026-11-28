@@ -128,12 +128,21 @@ fun AboutScreen(onBack: () -> Unit) {
                     "• Satellite orbital elements: CelesTrak (celestrak.org).\n" +
                     "• Satellite position prediction: SGP4.\n" +
                     "• Weather: OpenWeatherMap.\n" +
+                    "• Constellation lines: d3-celestial by Olaf Frohn (BSD licence, see below).\n" +
                     "• Planet and Moon positions: computed from standard astronomical ephemerides.")
                 Spacer(Modifier.height(20.dp))
                 Text("Privacy", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
                 Spacer(Modifier.height(6.dp))
                 Text("Your location is used on your device and sent to our server only to calculate what is visible from where you are. " +
                     "We store your account name and email to sign you in. We do not sell your data.")
+                Spacer(Modifier.height(20.dp))
+                Text("Open-source licences", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.height(6.dp))
+                val licCtx = androidx.compose.ui.platform.LocalContext.current
+                val licText = remember {
+                    try { licCtx.assets.open("licenses.txt").bufferedReader().use { it.readText() } } catch (e: Exception) { "" }
+                }
+                Text(licText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(30.dp))
             }
         }

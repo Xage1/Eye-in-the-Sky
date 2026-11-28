@@ -236,21 +236,31 @@ fun ObjectScreen(target: ObjectTarget, onClose: () -> Unit) {
     val key = target.kind.substringBefore(":")
     val hr = target.kind.substringAfter(":", "").toIntOrNull()
     val isStar = key == "star"
-    val spec = BodyCatalog.specs[key] ?: BodyCatalog.star
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val spec = remember(target.kind) {
+        if (key == "m") moonBodySpec(appCtx, target.title) else (BodyCatalog.specs[key] ?: BodyCatalog.star)
+    }
     var info by remember(target.kind) { mutableStateOf<JSONObject?>(null) }
     var failed by remember(target.kind) { mutableStateOf(false) }
+    var moonOpen by remember(target.kind) { mutableStateOf<String?>(null) }
+    var speed by remember(target.kind) { mutableStateOf(1.0) }
+    val moonNow = moonOpen
+    if (moonNow != null) {
+        ObjectScreen(ObjectTarget("m:" + moonNow, moonNow, moonDetailText(moonNow)), onClose = { moonOpen = null })
+        return
+    }
     LaunchedEffect(target.kind) {
-        try { info = Api.objectInfo(target.kind) } catch (e: Exception) { failed = true }
+        try { if (key != "m") info = Api.objectInfo(target.kind) } catch (e: Exception) { failed = true }
     }
     val bv = if (info != null && info!!.has("ci") && !info!!.isNull("ci")) info!!.optDouble("ci").toFloat() else (STAR_BV[hr] ?: 0.65f)
-    val color = starRgb(bv)
+    val color = if (key == "m") moonColorRgb(target.title) else starRgb(bv)
     val phase = moonPhaseFraction(System.currentTimeMillis())
     val facts = FACTS[key]
 
     Box(Modifier.fillMaxSize().background(bg).pointerInput(Unit) { }) {
         Column(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().weight(0.52f)) {
-                BodyView(spec, color, phase, Modifier.fillMaxSize())
+                BodyView(spec, color, phase, Modifier.fillMaxSize(), timeScale = speed, onMoonTap = { moonOpen = it })
                 TextButton(
                     onClick = onClose,
                     modifier = Modifier.systemBarsPadding().align(Alignment.TopStart).padding(start = 8.dp)
@@ -261,6 +271,15 @@ fun ObjectScreen(target: ObjectTarget, onClose: () -> Unit) {
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
                 )
+                if (MoonOrbits.moonsOf(key).isNotEmpty()) {
+                    Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp)) {
+                        for ((lbl, v) in listOf("Live" to 1.0, "1 h/s" to 3600.0, "6 h/s" to 21600.0, "1 d/s" to 86400.0)) {
+                            TextButton(onClick = { speed = v }) {
+                                Text(lbl, color = if (speed == v) gold else dim)
+                            }
+                        }
+                    }
+                }
             }
             Column(
                 Modifier.fillMaxWidth().weight(0.48f).verticalScroll(rememberScrollState()).padding(16.dp)
@@ -318,6 +337,9 @@ fun ObjectScreen(target: ObjectTarget, onClose: () -> Unit) {
                     Spacer(Modifier.height(8.dp))
                     Row2("Phase", moonPhaseName(phase) + ", about " + lit + "% lit", dim, ink)
                 }
+
+                if (key == "m") MoonCardBody(target.title, cyan, ink, dim, line)
+                if (MoonOrbits.moonsOf(key).isNotEmpty()) MoonList(key, cyan, ink, dim, line) { moonOpen = it }
 
                 if (facts != null) {
                     Spacer(Modifier.height(16.dp))
