@@ -10,3 +10,8 @@ Show these in the app's About screen before any public release.
   Some bodies (Sun, gas giants) are artistic reconstructions.
 - **Star data**: HYG Database v4.2, https://astronexus.com/hyg, Creative Commons Attribution-ShareAlike 4.0 (CC BY-SA 4.0).
 - **Star catalogue**: Yale Bright Star Catalogue (Harvard Revised numbers) via the HYG database.
+- **Deep-sky catalogue**: OpenNGC by Mattia Verga and contributors, https://github.com/mattiaverga/OpenNGC,
+  CC BY-SA 4.0. `assets/deepsky.json` is a reduced, converted copy and is shared under the same licence.
+- **Spacecraft models** (ISS, Hubble, TDRS, Terra, GOES, CubeSat): NASA 3D Resources, https://nasa3d.arc.nasa.gov/,
+  converted to a compact format for the app. NASA does not endorse this app.
+- **Satellite orbits**: CelesTrak, https://celestrak.org

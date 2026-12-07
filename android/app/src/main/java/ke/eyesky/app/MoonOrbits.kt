@@ -7,6 +7,8 @@ import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.sin
 import kotlin.math.sqrt
+import android.content.Context
+import org.json.JSONArray
 
 /**
  * Real-time moon positions from NASA/JPL mean orbital elements
@@ -27,7 +29,18 @@ class MoonDef(
     val periodDays: Double,
     val radiusKm: Double,
     val color: Int,
-    val note: String = ""
+    val note: String = "",
+    val retro: Boolean = iDeg > 90.0,
+    // extra moons (from assets/moons_extra.json): epoch, drift rates (deg/day), frame matrix, accuracy
+    val extra: Boolean = false,
+    val epochDays: Double = 0.0,
+    val mRate: Double = 0.0,
+    val wRate: Double = 0.0,
+    val nodeRate: Double = 0.0,
+    val frame: DoubleArray? = null,
+    val uncDeg: Double = 0.0,
+    val outer: Boolean = false,
+    val code: Int = 0
 )
 
 /** Position in planet radii (distance compressed for display). x,y in the planet's equatorial plane, z = north. */
@@ -46,7 +59,7 @@ object MoonOrbits {
         "uranus" to 25559.0, "neptune" to 24764.0
     )
 
-    val moons: List<MoonDef> = listOf(
+    private val handMoons: List<MoonDef> = listOf(
         // Mars
         MoonDef("mars", "Phobos", 9375.0, 0.015, 216.3, 189.7, 1.1, 169.2, 0.31891023, 11.1, 0xFF8A7B6B.toInt(), "Orbits Mars in about 7.7 hours, faster than Mars spins."),
         MoonDef("mars", "Deimos", 23457.0, 0.000, 0.0, 205.0, 1.8, 54.3, 1.26244, 6.2, 0xFFA89A88.toInt(), "Tiny and smooth-looking; a day-and-a-quarter orbit."),
@@ -80,7 +93,80 @@ object MoonOrbits {
         MoonDef("neptune", "Triton", 354800.0, 0.000, 0.0, 63.0, 157.3, 177.7, 5.876854, 1353.4, 0xFFE8D9CF.toInt(), "Orbits backwards (retrograde): probably a captured dwarf planet.")
     )
 
-    fun moonsOf(planet: String): List<MoonDef> = moons.filter { it.planet == planet.lowercase() }
+    @Volatile private var extras: List<MoonDef> = emptyList()
+    @Volatile private var loaded = false
+    @Volatile var moons: List<MoonDef> = handMoons
+        private set
+    @Volatile private var regularMap: Map<String, List<MoonDef>> = handMoons.groupBy { it.planet }
+    @Volatile private var outerMap: Map<String, List<MoonDef>> = emptyMap()
+
+    /** Discovery record from the NASA/JPL discovery table (assets/moons_discovery.json). */
+    class Disc(val year: String, val by: String, val designation: String, val ref: String)
+    @Volatile var discovery: Map<String, Disc> = emptyMap()
+        private set
+
+    /** Moons that are drawn all the time: the big, regular ones near their planet. */
+    fun moonsOf(planet: String): List<MoonDef> = regularMap[planet.lowercase()] ?: emptyList()
+
+    /** The far-flung irregular moons (shown only when asked for). */
+    fun outerOf(planet: String): List<MoonDef> = outerMap[planet.lowercase()] ?: emptyList()
+
+    /** Loads the NASA/JPL table of every other known moon (assets/moons_extra.json). Safe to call many times. */
+    @Synchronized
+    fun load(ctx: Context) {
+        if (loaded) return
+        loaded = true
+        try {
+            val text = ctx.assets.open("moons_extra.json").bufferedReader().use { it.readText() }
+            val arr = JSONArray(text)
+            val list = ArrayList<MoonDef>(arr.length())
+            for (k in 0 until arr.length()) {
+                val o = arr.getJSONObject(k)
+                val ta = o.getJSONArray("T")
+                val t = DoubleArray(9) { ta.getDouble(it) }
+                val planet = o.getString("p")
+                val a = o.getDouble("a")
+                val inc = o.getDouble("i")
+                val node = o.getDouble("o")
+                val pr = planetRadiusKm[planet] ?: 1.0
+                val outer = o.getString("fr") == "e" || a / pr > 80.0
+                // direction of the orbit normal in the planet's own frame decides prograde / retrograde
+                val ri = Math.toRadians(inc)
+                val rn = Math.toRadians(node)
+                val nx = sin(rn) * sin(ri); val ny = -cos(rn) * sin(ri); val nz = cos(ri)
+                val pz = t[6] * nx + t[7] * ny + t[8] * nz
+                val mr = o.getDouble("mr")
+                val color = when {
+                    !outer -> 0xFF9A948C.toInt()
+                    pz < 0 -> 0xFF9C8A80.toInt()
+                    else -> 0xFF8C98A6.toInt()
+                }
+                list.add(MoonDef(
+                    planet, o.getString("n"), a, o.getDouble("e"), o.getDouble("w"), o.getDouble("m"), inc, node,
+                    360.0 / mr, o.getDouble("r"), color, "", pz < 0, true, o.getDouble("ej"), mr,
+                    o.getDouble("wd"), o.getDouble("od"), t, o.getDouble("u"), outer, o.getInt("c")
+                ))
+            }
+            try {
+                val dt = ctx.assets.open("moons_discovery.json").bufferedReader().use { it.readText() }
+                val jo = org.json.JSONObject(dt)
+                val dm = HashMap<String, Disc>()
+                for (key in jo.keys()) {
+                    val o = jo.getJSONObject(key)
+                    dm[key] = Disc(o.optString("y"), o.optString("b"), o.optString("d"), o.optString("r"))
+                }
+                discovery = dm
+            } catch (e: Exception) {
+                android.util.Log.e("EyeSkyMoons", "moons_discovery.json: " + e.message)
+            }
+            extras = list
+            moons = handMoons + list
+            regularMap = moons.filter { !it.outer }.groupBy { it.planet }.mapValues { e -> e.value.sortedBy { it.aKm } }
+            outerMap = moons.filter { it.outer }.groupBy { it.planet }.mapValues { e -> e.value.sortedBy { it.aKm } }
+        } catch (e: Exception) {
+            android.util.Log.e("EyeSkyMoons", "moons_extra.json: " + e.message)
+        }
+    }
 
     /** Compress real distances (planet radii) so a whole system fits on screen. */
     fun displayDist(trueRadii: Double): Double = if (trueRadii < 1.8) trueRadii else 1.8 + 1.5 * ln(trueRadii / 1.8)
@@ -97,21 +183,28 @@ object MoonOrbits {
     }
 
     /** Raw position in km in the planet's equatorial frame for mean anomaly mDeg. */
-    private fun rawPos(d: MoonDef, mDeg: Double, out: DoubleArray) {
+    private fun rawPos(d: MoonDef, mDeg: Double, wDeg: Double, nodeDeg: Double, out: DoubleArray) {
         val ea = solveKepler(Math.toRadians(mDeg), d.e)
         val xv = d.aKm * (cos(ea) - d.e)
         val yv = d.aKm * sqrt(1.0 - d.e * d.e) * sin(ea)
         val nu = atan2(yv, xv)
         val r = sqrt(xv * xv + yv * yv)
-        val w = Math.toRadians(d.wDeg)
+        val w = Math.toRadians(wDeg)
         val inc = Math.toRadians(d.iDeg)
-        val node = Math.toRadians(d.nodeDeg)
+        val node = Math.toRadians(nodeDeg)
         val u = w + nu
         val cu = cos(u)
         val su = sin(u)
         out[0] = r * (cos(node) * cu - sin(node) * su * cos(inc))
         out[1] = r * (sin(node) * cu + cos(node) * su * cos(inc))
         out[2] = r * su * sin(inc)
+        val f = d.frame
+        if (f != null) {
+            val x = out[0]; val y = out[1]; val z = out[2]
+            out[0] = f[0] * x + f[1] * y + f[2] * z
+            out[1] = f[3] * x + f[4] * y + f[5] * z
+            out[2] = f[6] * x + f[7] * y + f[8] * z
+        }
     }
 
     private fun scaleOut(raw: DoubleArray, planetRadiusKm: Double, o: DoubleArray) {
@@ -122,18 +215,31 @@ object MoonOrbits {
         o[0] = raw[0] * k; o[1] = raw[1] * k; o[2] = raw[2] * k
     }
 
-    fun positions(planet: String, nowMs: Long): List<MoonPos> {
+    fun positions(planet: String, nowMs: Long, includeOuter: Boolean = false): List<MoonPos> {
         val pr = planetRadiusKm[planet.lowercase()] ?: return emptyList()
         val jd = nowMs / 86400000.0 + 2440587.5
         val days = jd - J2000_JD
         val raw = DoubleArray(3)
         val sc = DoubleArray(3)
-        return moonsOf(planet).map { d ->
-            val m = (d.m0Deg + 360.0 * days / d.periodDays) % 360.0
-            rawPos(d, m, raw)
+        val src = if (includeOuter) moonsOf(planet) + outerOf(planet) else moonsOf(planet)
+        return src.map { d ->
+            val t = days - d.epochDays
+            val m: Double
+            val w: Double
+            val node: Double
+            if (d.extra) {
+                m = (d.m0Deg + d.mRate * t) % 360.0
+                w = d.wDeg + d.wRate * t
+                node = d.nodeDeg + d.nodeRate * t
+            } else {
+                m = (d.m0Deg + 360.0 * days / d.periodDays) % 360.0
+                w = d.wDeg
+                node = d.nodeDeg
+            }
+            rawPos(d, m, w, node, raw)
             scaleOut(raw, pr, sc)
             val dist = sqrt(raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2])
-            val lon = ((m + d.wDeg + d.nodeDeg) % 360.0 + 360.0) % 360.0
+            val lon = ((m + w + node) % 360.0 + 360.0) % 360.0
             MoonPos(d, sc[0].toFloat(), sc[1].toFloat(), sc[2].toFloat(), dist, lon)
         }
     }
@@ -144,8 +250,11 @@ object MoonOrbits {
         val out = FloatArray(3 * (steps + 1))
         val raw = DoubleArray(3)
         val sc = DoubleArray(3)
+        val tNow = (System.currentTimeMillis() / 86400000.0 + 2440587.5 - J2000_JD) - d.epochDays
+        val w = if (d.extra) d.wDeg + d.wRate * tNow else d.wDeg
+        val node = if (d.extra) d.nodeDeg + d.nodeRate * tNow else d.nodeDeg
         for (k in 0..steps) {
-            rawPos(d, 360.0 * k / steps, raw)
+            rawPos(d, 360.0 * k / steps, w, node, raw)
             scaleOut(raw, pr, sc)
             out[3 * k] = sc[0].toFloat(); out[3 * k + 1] = sc[1].toFloat(); out[3 * k + 2] = sc[2].toFloat()
         }

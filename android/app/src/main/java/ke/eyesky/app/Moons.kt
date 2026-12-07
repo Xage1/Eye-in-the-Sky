@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +31,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** Screen position (pixels, inside the 3D view) of one moon, written by the renderer. */
-class MoonLabel(val name: String, val x: Float, val y: Float, val visible: Boolean)
+class MoonLabel(val name: String, val x: Float, val y: Float, val visible: Boolean, val outer: Boolean = false)
 
 private const val EARTH_MOON_RADIUS_KM = 1737.4
 private val US = java.util.Locale.US
@@ -49,9 +50,26 @@ fun MoonChips(renderer: SphereRenderer, onTap: (String) -> Unit) {
         }
     }
     val dens = LocalDensity.current.density
+    // Greedy de-clutter: bigger moons keep their tag, a tag that would overlap an already placed one is hidden.
+    val shown = remember(labels) {
+        val size = HashMap<String, Double>()
+        for (m in MoonOrbits.moons) size[m.name] = m.radiusKm
+        val placed = ArrayList<FloatArray>()
+        val keep = HashSet<String>()
+        for (l in labels.filter { it.visible && !it.outer }.sortedByDescending { size[it.name] ?: 0.0 }) {
+            val w = (l.name.length * 7.5f + 22f) * dens
+            val h = 30f * dens
+            val x0 = l.x + 6f * dens
+            val y0 = l.y - 9f * dens
+            var hit = false
+            for (p in placed) if (x0 < p[2] && x0 + w > p[0] && y0 < p[3] && y0 + h > p[1]) { hit = true; break }
+            if (!hit) { placed.add(floatArrayOf(x0, y0, x0 + w, y0 + h)); keep.add(l.name) }
+        }
+        keep
+    }
     Box(Modifier.fillMaxSize()) {
         for (l in labels) {
-            if (!l.visible) continue
+            if (!l.visible || l.outer || l.name !in shown) continue
             Text(
                 l.name,
                 color = Color.White,
@@ -110,6 +128,44 @@ fun MoonList(planet: String, cyan: Color, ink: Color, dim: Color, line: Color, o
             )
         }
     }
+
+    val outerAll = MoonOrbits.positions(planet, now, true).filter { it.def.outer }
+    if (outerAll.isNotEmpty()) {
+        var open by remember(planet) { mutableStateOf(false) }
+        var query by remember(planet) { mutableStateOf("") }
+        HorizontalDivider(color = line.copy(alpha = 0.4f))
+        Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 12.dp)) {
+            Text(
+                "Outer moons (" + outerAll.size + ")  " + (if (open) "\u25B2" else "\u25BC"),
+                color = cyan, style = MaterialTheme.typography.labelLarge
+            )
+        }
+        if (open) {
+            Text(
+                "Small, distant moons on tilted orbits, mostly captured asteroids and comet fragments. " +
+                    "Switch on \"Outer moons\" above the 3D view to see them move.",
+                color = dim, style = MaterialTheme.typography.bodySmall
+            )
+            OutlinedTextField(
+                value = query, onValueChange = { query = it }, singleLine = true,
+                label = { Text("Search outer moons") }, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+            )
+            val shown = outerAll.filter { query.isBlank() || it.def.name.contains(query.trim(), ignoreCase = true) }
+            for (p in shown.take(40)) {
+                HorizontalDivider(color = line.copy(alpha = 0.4f))
+                Row(Modifier.fillMaxWidth().clickable { onOpen(p.def.name) }.padding(vertical = 10.dp)) {
+                    Text(p.def.name + "  \u203A", color = ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(0.45f))
+                    Text(
+                        fmt0(p.trueDistKm) + " km  \u00B7  " + (if (p.def.retro) "retrograde" else "prograde"),
+                        color = dim, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(0.55f)
+                    )
+                }
+            }
+            if (shown.size > 40) {
+                Text("+" + (shown.size - 40) + " more. Type a name to narrow the list.", color = dim, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
 
 /** The body of a moon's card: discovery story, then size and orbit numbers. */
@@ -119,6 +175,35 @@ fun MoonCardBody(name: String, cyan: Color, ink: Color, dim: Color, line: Color)
     val info = MoonInfos.all[name]
     val pr = MoonOrbits.planetRadiusKm[def.planet] ?: 1.0
 
+    val disc = MoonOrbits.discovery[name]
+    if (info == null) {
+        Spacer(Modifier.height(16.dp))
+        MSection("About this moon", cyan)
+        Text(
+            (if (def.outer) "An irregular moon: small, far from " + cap(def.planet) + ", on a tilted and often elongated orbit. " +
+                "Moons like this are thought to be captured asteroids or comet fragments."
+            else "A small moon close to " + cap(def.planet) + ".") +
+                (if (disc == null) " Its discovery story is not added to the app yet." else ""),
+            style = MaterialTheme.typography.bodyMedium, color = ink
+        )
+        if (disc != null) {
+            Spacer(Modifier.height(16.dp))
+            MSection("Discovery", cyan)
+            val dr = ArrayList<Pair<String, String>>()
+            if (disc.year.isNotBlank()) dr.add("Discovered" to disc.year)
+            if (disc.by.isNotBlank()) dr.add("Discovered by" to disc.by)
+            if (disc.designation.isNotBlank() && !disc.designation.equals(name.replace(" ", ""), ignoreCase = true) &&
+                !disc.designation.replace(" ", "").equals(name.replace(" ", ""), ignoreCase = true))
+                dr.add("First designated" to disc.designation)
+            if (disc.ref.isNotBlank()) dr.add("Announced in" to disc.ref)
+            for ((k, v) in dr) {
+                HorizontalDivider(color = line.copy(alpha = 0.4f))
+                MRow(k, v, dim, ink)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text("Source: NASA/JPL Solar System Dynamics, planetary satellite discovery circumstances.", color = dim, style = MaterialTheme.typography.bodySmall)
+        }
+    }
     if (info != null) {
         Spacer(Modifier.height(16.dp))
         MSection("Discovery", cyan)
@@ -141,13 +226,25 @@ fun MoonCardBody(name: String, cyan: Color, ink: Color, dim: Color, line: Color)
     }
     val rows = ArrayList<Pair<String, String>>()
     rows.add("Moon of" to cap(def.planet))
-    rows.add("Mean radius" to fmt0(def.radiusKm) + " km  (" + String.format(US, "%.2f", def.radiusKm / EARTH_MOON_RADIUS_KM) + " × Earth's Moon)")
-    rows.add("Diameter" to fmt0(def.radiusKm * 2.0) + " km")
+    if (def.radiusKm > 0.0) {
+        rows.add("Mean radius" to fmt0(def.radiusKm) + " km  (" + String.format(US, "%.2f", def.radiusKm / EARTH_MOON_RADIUS_KM) + " × Earth's Moon)")
+        rows.add("Diameter" to fmt0(def.radiusKm * 2.0) + " km")
+    } else {
+        rows.add("Size" to "not measured; probably only a few kilometres across")
+    }
     rows.add("Average distance" to fmt0(def.aKm) + " km  (" + String.format(US, "%.1f", def.aKm / pr) + " " + cap(def.planet) + " radii)")
     rows.add("Orbital period" to period)
-    rows.add("Direction" to if (def.iDeg > 90.0) "Retrograde: against the planet's spin" else "Prograde: with the planet's spin")
+    rows.add("Direction" to if (def.retro) "Retrograde: against the planet's spin" else "Prograde: with the planet's spin")
     rows.add("Orbit shape" to shape + " (e = " + String.format(US, "%.3f", def.e) + ")")
     if (def.note.isNotEmpty()) rows.add("In brief" to def.note)
+    if (def.extra) {
+        val acc = when {
+            def.uncDeg <= 10.0 -> "good (within a few degrees)"
+            def.uncDeg <= 45.0 -> "fair (can drift by tens of degrees over years)"
+            else -> "approximate (its orbit is not pinned down well, so its place on the orbit may be off by many degrees)"
+        }
+        rows.add("Position accuracy" to acc)
+    }
     if (info != null) rows.addAll(info.extra)
     rows.add("Orbit data" to "NASA/JPL mean orbital elements")
     for ((k, v) in rows) {
@@ -167,7 +264,7 @@ fun moonDetailText(name: String): String {
 fun moonBodySpec(ctx: Context, name: String): BodySpec {
     val file = name.lowercase() + ".jpg"
     val has = try { ctx.assets.list("textures/moons")?.contains(file) == true } catch (e: Exception) { false }
-    return BodySpec("m:$name", if (has) "moons/$file" else null, 0f, 5f, 90f, null, kind = if (has) 0f else 7f)
+    return BodySpec("m:$name", if (has) "moons/$file" else null, 0f, 5f, 90f, null, kind = if (has) 8f else 7f)
 }
 
 fun moonColorRgb(name: String): FloatArray {
@@ -175,4 +272,18 @@ fun moonColorRgb(name: String): FloatArray {
     val c = def.color
     fun ch(s: Int) = (((c shr s) and 255) / 255f * 1.3f).coerceIn(0f, 1f)
     return floatArrayOf(ch(16), ch(8), ch(0))
+}
+
+/** Which procedural surface the shader paints for a moon (used while there is no texture file). */
+fun moonStyleId(name: String): Float = when (name) {
+    "Io" -> 2f
+    "Europa" -> 3f
+    "Ganymede" -> 4f
+    "Callisto" -> 5f
+    "Titan" -> 6f
+    "Iapetus" -> 7f
+    "Enceladus" -> 8f
+    "Triton" -> 9f
+    "Mimas" -> 10f
+    else -> 1f
 }

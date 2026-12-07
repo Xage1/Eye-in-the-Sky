@@ -273,12 +273,15 @@ uniform mat3 uNM;
 attribute vec3 aPos;
 attribute vec3 aNormal;
 attribute vec2 aUV;
+attribute vec3 aColor;
+varying vec3 vCol;
 varying vec2 vUV;
 varying vec3 vN;
 varying vec3 vView;
 varying vec3 vPos;
 void main() {
     vUV = aUV;
+    vCol = aColor;
     vPos = aPos;
     vN = uNM * aNormal;
     vec4 p = uMV * vec4(aPos, 1.0);
@@ -298,6 +301,7 @@ uniform float uAmbient;
 uniform float uBright;
 uniform float uTime;
 varying vec2 vUV;
+varying vec3 vCol;
 varying vec3 vN;
 varying vec3 vView;
 varying vec3 vPos;
@@ -317,6 +321,89 @@ float noise(vec3 x) {
                    mix(hash(i + vec3(0.0, 1.0, 1.0)), hash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y), f.z);
 }
 
+float cell(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    float d = 2.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int z = -1; z <= 1; z++) {
+                vec3 g = vec3(float(x), float(y), float(z));
+                vec3 q = i + g;
+                vec3 o = vec3(hash(q), hash(q + 7.31), hash(q + 13.17));
+                d = min(d, length(g + o - f));
+            }
+        }
+    }
+    return d;
+}
+
+vec3 moonSurface(vec3 p, float style, vec3 base) {
+    float n1 = noise(p * 4.0);
+    float n2 = noise(p * 11.0);
+    float n3 = noise(p * 29.0);
+    float fb = 0.55 * n1 + 0.3 * n2 + 0.15 * n3;
+    float d1 = cell(p * 5.0);
+    float d2 = cell(p * 13.0);
+    float cr1 = 1.0 - smoothstep(0.0, 0.30, d1);
+    float rim1 = smoothstep(0.30, 0.36, d1) * (1.0 - smoothstep(0.36, 0.46, d1));
+    float cr2 = 1.0 - smoothstep(0.0, 0.26, d2);
+    float rim2 = smoothstep(0.26, 0.31, d2) * (1.0 - smoothstep(0.31, 0.40, d2));
+    vec3 c = base * (0.62 + 0.55 * fb);
+    if (style < 1.5) {
+        c *= 1.0 - 0.32 * cr1 - 0.22 * cr2;
+        c += base * (0.05 * rim1 + 0.04 * rim2);
+    } else if (style < 2.5) {
+        float sp = smoothstep(0.66, 0.74, noise(p * 7.0));
+        float rd = smoothstep(0.55, 0.7, noise(p * 3.0 + 5.0));
+        c = mix(base * 0.95, vec3(0.95, 0.9, 0.75), 0.35 * n2);
+        c = mix(c, vec3(0.85, 0.42, 0.12), 0.45 * rd);
+        c = mix(c, vec3(0.12, 0.07, 0.05), sp * 0.85);
+    } else if (style < 3.5) {
+        float ln = 1.0 - smoothstep(0.0, 0.035, abs(noise(p * 6.0) - 0.5));
+        float ln2 = 1.0 - smoothstep(0.0, 0.03, abs(noise(p * 11.0 + 3.0) - 0.5));
+        c = base * (0.85 + 0.2 * fb);
+        c = mix(c, vec3(0.55, 0.32, 0.2), max(ln, ln2 * 0.8) * 0.7);
+        c *= 1.0 - 0.15 * cr2;
+    } else if (style < 4.5) {
+        float dk = smoothstep(0.45, 0.6, noise(p * 2.5 + 1.0));
+        c = mix(base * 0.95, base * 0.5, dk * 0.8) * (0.8 + 0.4 * fb);
+        c *= 1.0 - 0.2 * cr2;
+        c += vec3(0.1) * rim1;
+    } else if (style < 5.5) {
+        c = base * (0.55 + 0.4 * fb);
+        c *= 1.0 - 0.3 * cr1 - 0.25 * cr2;
+        c = mix(c, vec3(0.85, 0.85, 0.88), rim1 * 0.18 + rim2 * 0.15);
+    } else if (style < 6.5) {
+        float band = 0.5 + 0.5 * sin(p.y * 7.0 + 2.5 * n1);
+        c = base * (0.82 + 0.1 * band + 0.08 * n2);
+    } else if (style < 7.5) {
+        float s = p.x + 0.35 * (n1 - 0.5) + 0.15 * (n2 - 0.5);
+        float lt = smoothstep(-0.15, 0.15, s);
+        c = mix(vec3(0.07, 0.05, 0.04), vec3(0.88, 0.88, 0.9), lt) * (0.8 + 0.3 * fb);
+        c *= 1.0 - 0.2 * cr2;
+    } else if (style < 8.5) {
+        c = vec3(0.93, 0.95, 0.98) * (0.85 + 0.15 * fb);
+        c *= 1.0 - 0.1 * cr2;
+        float tiger = (1.0 - smoothstep(0.0, 0.035, abs(noise(vec3(p.x * 9.0, p.y * 2.0, p.z * 9.0)) - 0.5))) * smoothstep(-0.55, -0.85, p.y);
+        c = mix(c, vec3(0.45, 0.7, 0.85), tiger * 0.8);
+    } else if (style < 9.5) {
+        float cant = smoothstep(0.2, 0.5, d2);
+        c = vec3(0.9, 0.82, 0.8) * (0.8 + 0.25 * fb);
+        c = mix(c * 0.78, c, cant);
+        c = mix(c, vec3(0.95, 0.72, 0.68), smoothstep(-0.1, -0.6, p.y) * 0.6);
+    } else {
+        float hd = length(normalize(p) - normalize(vec3(0.9, 0.15, 0.4)));
+        float bowl = 1.0 - smoothstep(0.3, 0.38, hd);
+        float rimh = smoothstep(0.32, 0.38, hd) * (1.0 - smoothstep(0.38, 0.46, hd));
+        c = base * (0.75 + 0.3 * fb);
+        c *= 1.0 - 0.3 * cr1 - 0.2 * cr2;
+        c *= 1.0 - 0.3 * bowl;
+        c += base * 0.25 * rimh;
+    }
+    return c;
+}
+
 void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(vView);
@@ -324,16 +411,31 @@ void main() {
     vec4 t = texture2D(uTex, vUV);
     vec3 col;
     float alpha = 1.0;
-    if (uKind > 6.5) {
+    if (uKind > 8.5) {
+        // real satellite model: per-vertex colour, lit from both sides (thin panels), metallic glint
+        vec3 Nn = dot(N, V) < 0.0 ? -N : N;
+        vec3 L = normalize(uLight);
+        float diff = max(dot(Nn, L), 0.0);
+        vec3 H = normalize(L + V);
+        float spec = pow(max(dot(Nn, H), 0.0), 36.0) * 0.45;
+        vec3 earthshine = vec3(0.10, 0.17, 0.34) * (0.5 - 0.5 * Nn.y + 0.25);
+        col = vCol * (0.16 + 1.0 * diff) + earthshine * vCol * 0.9 + vec3(spec) * step(0.001, diff) * (0.4 + vCol);
+    } else if (uKind > 7.5) {
+        vec3 L = normalize(uLight);
+        float lit = smoothstep(-0.04, 0.22, dot(N, L));
+        float g = dot(t.rgb, vec3(0.3333));
+        float chroma = length(t.rgb - vec3(g));
+        vec3 tc = mix(uStar * g * 1.15, t.rgb, smoothstep(0.02, 0.08, chroma));
+        float dn = noise(vPos * 45.0) * 0.5 + noise(vPos * 110.0) * 0.3 + noise(vPos * 260.0) * 0.2;
+        float dc = cell(vPos * 38.0);
+        float crat = 1.0 - smoothstep(0.0, 0.28, dc);
+        float detail = (dn - 0.5) * 0.34 - 0.10 * crat;
+        col = tc * (1.0 + detail) * (uAmbient + (1.0 - uAmbient) * lit);
+    } else if (uKind > 6.5) {
         vec3 L = normalize(uLight);
         float ndl = dot(N, L);
         float lit = smoothstep(-0.04, 0.22, ndl);
-        float n1 = noise(vPos * 5.0);
-        float n2 = noise(vPos * 17.0);
-        float n3 = noise(vPos * 43.0);
-        float g = 0.62 + 0.45 * n1 + 0.22 * n2 + 0.12 * n3;
-        g *= 1.0 - 0.28 * smoothstep(0.62, 0.72, noise(vPos * 13.0));
-        col = uStar * g * (uAmbient + (1.0 - uAmbient) * lit);
+        col = moonSurface(vPos, uBright, uStar) * (uAmbient + (1.0 - uAmbient) * lit);
     } else if (uKind > 5.5) {
         vec3 L = normalize(uLight);
         float diff = max(dot(N, L), 0.0);
@@ -437,6 +539,20 @@ class SphereRenderer(
     @Volatile var zoom = 1f
     @Volatile var autoSpin = true
     @Volatile var timeScale = 1.0
+    @Volatile var showOuter = false
+    private var aspectF = 1f
+    @Volatile private var halfRad = 0.3
+    private var outerSphere: Mesh? = null
+
+    /** Frames the view so the outermost visible orbit fits. */
+    fun updateExtent() {
+        val pr = MoonOrbits.planetRadiusKm[spec.key] ?: 1.0
+        var far = moonDefs.maxOfOrNull { it.aKm * (1.0 + it.e) } ?: 0.0
+        if (showOuter) far = maxOf(far, MoonOrbits.outerOf(spec.key).maxOfOrNull { it.aKm * (1.0 + it.e) } ?: 0.0)
+        val moonExt = if (far <= 0.0) 0.0 else (MoonOrbits.displayDist(far / pr) * 0.8).coerceIn(2.6, if (showOuter) 8.5 else 5.0)
+        val base = if (spec.kind == 5f) (if (spec.key == "iss") 6.0 else 3.4) else if (spec.rings) 2.4 else 1.15
+        baseDist = (maxOf(base, moonExt) / sin(halfRad)).toFloat()
+    }
     @Volatile var sysYaw = 0f
     @Volatile var moonLabels: List<MoonLabel> = emptyList()
     private val moonDefs = MoonOrbits.moonsOf(spec.key)
@@ -474,6 +590,12 @@ class SphereRenderer(
     private var texEarth = 0
     private var boxMesh: Mesh? = null
     private var cylMesh: Mesh? = null
+    private var model: EymModel? = null
+    private val modelName: String? = when {
+        spec.key == "iss" -> "iss"
+        spec.key.startsWith("sat:") -> spec.key.substringAfter(":")
+        else -> null
+    }
     private val parts: List<Part> by lazy { if (spec.key == "iss") issParts() else satParts() }
     private var quad: FloatBuffer? = null
 
@@ -567,6 +689,7 @@ class SphereRenderer(
         haloProg = link(HALO_VERT, HALO_FRAG)
         sphere = buildSphere(96, 192)
         moonSphere = buildSphere(24, 48)
+        outerSphere = buildSphere(8, 16)
         if (spec.rings) ring = buildRing(192, 1.24f, 2.27f)
         quad = floatBuf(floatArrayOf(-2f, -2f, 2f, -2f, -2f, 2f, 2f, 2f))
         texBody = loadTexture(spec.texture)
@@ -577,6 +700,7 @@ class SphereRenderer(
             boxMesh = buildBox()
             cylMesh = buildCylinder(28)
             texEarth = loadTexture("earth.jpg")
+            model = modelName?.let { EymModel.load(ctx, it) }
         }
         last = System.nanoTime()
     }
@@ -585,19 +709,15 @@ class SphereRenderer(
         GLES20.glViewport(0, 0, width, height)
         val aspect = width.toFloat() / height.toFloat()
         val fovV = 38f
+        aspectF = aspect
         Matrix.perspectiveM(proj, 0, fovV, aspect, 0.1f, 80f)
         val halfV = Math.toRadians(fovV / 2.0)
         val halfH = atan(tan(halfV) * aspect)
         val half = min(halfV, halfH)
         viewW = width
         viewH = height
-        val moonExt = if (moonDefs.isEmpty()) 0.0 else
-            (MoonOrbits.displayDist(moonDefs.maxOf { it.aKm * (1.0 + it.e) } / (MoonOrbits.planetRadiusKm[spec.key] ?: 1.0)) * 0.8).coerceIn(2.6, 5.0)
-        val extent = maxOf(
-            if (spec.kind == 5f) (if (spec.key == "iss") 6.0 else 3.4) else if (spec.rings) 2.4 else 1.15,
-            moonExt
-        )
-        baseDist = (extent / sin(half)).toFloat()
+        halfRad = half
+        updateExtent()
     }
 
     private fun uni(name: String) = GLES20.glGetUniformLocation(prog, name)
@@ -687,6 +807,35 @@ class SphereRenderer(
         Matrix.translateM(base, 0, 0f, 0f, -dist)
         Matrix.rotateM(base, 0, pitch, 1f, 0f, 0f)
         Matrix.rotateM(base, 0, yaw, 0f, 1f, 0f)
+        val mdl = model
+        if (mdl != null) {
+            val s = extent * 0.88f
+            System.arraycopy(base, 0, mv, 0, 16)
+            Matrix.scaleM(mv, 0, s, s, s)
+            bind(texNeutral, 9f, 0.1f, 1f, null)
+            val aP = GLES20.glGetAttribLocation(prog, "aPos")
+            val aN = GLES20.glGetAttribLocation(prog, "aNormal")
+            val aC = GLES20.glGetAttribLocation(prog, "aColor")
+            val aT = GLES20.glGetAttribLocation(prog, "aUV")
+            if (aT >= 0) GLES20.glDisableVertexAttribArray(aT)
+            for (ch in mdl.chunks) {
+                ch.verts.position(0)
+                GLES20.glVertexAttribPointer(aP, 3, GLES20.GL_FLOAT, false, EymModel.STRIDE_BYTES, ch.verts)
+                GLES20.glEnableVertexAttribArray(aP)
+                ch.verts.position(3)
+                GLES20.glVertexAttribPointer(aN, 3, GLES20.GL_FLOAT, false, EymModel.STRIDE_BYTES, ch.verts)
+                GLES20.glEnableVertexAttribArray(aN)
+                if (aC >= 0) {
+                    ch.verts.position(6)
+                    GLES20.glVertexAttribPointer(aC, 3, GLES20.GL_FLOAT, false, EymModel.STRIDE_BYTES, ch.verts)
+                    GLES20.glEnableVertexAttribArray(aC)
+                }
+                ch.indices.position(0)
+                GLES20.glDrawElements(GLES20.GL_TRIANGLES, ch.indexCount, GLES20.GL_UNSIGNED_SHORT, ch.indices)
+            }
+            if (aC >= 0) GLES20.glDisableVertexAttribArray(aC)
+            return
+        }
         val box = boxMesh ?: return
         val cyl = cylMesh ?: return
         for (p in parts) {
@@ -733,13 +882,13 @@ class SphereRenderer(
         val cx = frameMv[12]
         val cy = frameMv[13]
         val cz = frameMv[14]
-        for (m in MoonOrbits.positions(spec.key, simMs.toLong())) {
+        for (m in MoonOrbits.positions(spec.key, simMs.toLong(), showOuter)) {
             val d = m.def
-            val r = 0.05f + 0.45f * sqrt((d.radiusKm / pr).toFloat())
+            val r = if (d.outer) 0.03f else if (d.radiusKm <= 0.0) 0.04f else 0.05f + 0.45f * sqrt((d.radiusKm / pr).toFloat())
             System.arraycopy(frameMv, 0, mv, 0, 16)
             Matrix.translateM(mv, 0, m.x, m.z, -m.y)
             Matrix.scaleM(mv, 0, r, r, r)
-            bind(texNeutral, 7f, 0.07f, 1f, null)
+            bind(texNeutral, 7f, 0.07f, moonStyleId(d.name), null)
             val c = d.color
             GLES20.glUniform3f(
                 uni("uStar"),
@@ -747,7 +896,7 @@ class SphereRenderer(
                 (((c shr 8) and 255) / 255f * 1.3f).coerceAtMost(1f),
                 ((c and 255) / 255f * 1.3f).coerceAtMost(1f)
             )
-            drawMesh(ms)
+            drawMesh(if (d.outer) (outerSphere ?: ms) else ms)
 
             vIn[0] = m.x; vIn[1] = m.z; vIn[2] = -m.y; vIn[3] = 1f
             Matrix.multiplyMV(vOut, 0, frameMv, 0, vIn, 0)
@@ -758,7 +907,7 @@ class SphereRenderer(
                 val dx = vOut[0] - cx
                 val dy = vOut[1] - cy
                 val hidden = vOut[2] < cz && sqrt(dx * dx + dy * dy) < 1.0f
-                labels.add(MoonLabel(d.name, sx, sy, !hidden))
+                labels.add(MoonLabel(d.name, sx, sy, !hidden, d.outer))
             }
         }
         moonLabels = labels
@@ -772,6 +921,7 @@ class SphereRenderer(
         simMs = if (timeScale == 1.0) System.currentTimeMillis().toDouble() else simMs + dt * 1000.0 * timeScale
         if (autoSpin) yaw += spec.spinDegPerSec * dt
         val dist = baseDist * zoom
+        if (moonDefs.isNotEmpty()) Matrix.perspectiveM(proj, 0, 38f, aspectF, maxOf(0.1f, dist * 0.1f), dist * 6f + 120f)
 
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
@@ -807,7 +957,7 @@ class SphereRenderer(
         val ringMv = mv.copyOf()
         Matrix.rotateM(mv, 0, yaw, 0f, 1f, 0f)
         val ambient = if (spec.key == "moon") 0.04f else 0.07f
-        bind(texBody, spec.kind, ambient, 1f, atm)
+        bind(texBody, spec.kind, ambient, if (spec.kind == 7f) moonStyleId(spec.key.substringAfter(":")) else 1f, atm)
         drawMesh(sphere)
         drawMoons(ringMv)
 
@@ -832,7 +982,8 @@ fun BodyView(
     moonPhase: Float,
     modifier: Modifier = Modifier,
     timeScale: Double = 1.0,
-    onMoonTap: ((String) -> Unit)? = null
+    onMoonTap: ((String) -> Unit)? = null,
+    showOuter: Boolean = false
 ) {
     val ctx = LocalContext.current
     val renderer = remember(spec.key) {
@@ -840,6 +991,10 @@ fun BodyView(
     }
     renderer.starColor = starColor
     renderer.timeScale = timeScale
+    if (renderer.showOuter != showOuter) {
+        renderer.showOuter = showOuter
+        renderer.updateExtent()
+    }
     val glRef = remember { arrayOfNulls<GLSurfaceView>(1) }
 
     DisposableEffect(renderer) {
@@ -874,11 +1029,15 @@ fun BodyView(
                 var lx = 0f
                 var ly = 0f
                 var lastCount = 0
+                var dx0 = 0f
+                var dy0 = 0f
+                var t0 = 0L
                 setOnTouchListener { v, e ->
                     scale.onTouchEvent(e)
                     when (e.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             lx = e.x; ly = e.y; lastCount = 1
+                            dx0 = e.x; dy0 = e.y; t0 = e.eventTime
                             renderer.autoSpin = false
                             v.parent?.requestDisallowInterceptTouchEvent(true)
                         }
@@ -893,6 +1052,18 @@ fun BodyView(
                             lastCount = e.pointerCount
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (e.actionMasked == MotionEvent.ACTION_UP && onMoonTap != null && e.eventTime - t0 < 350 &&
+                                Math.hypot((e.x - dx0).toDouble(), (e.y - dy0).toDouble()) < 14.0 * c.resources.displayMetrics.density
+                            ) {
+                                var bestL: MoonLabel? = null
+                                var bd = 40f * c.resources.displayMetrics.density
+                                for (l in renderer.moonLabels) {
+                                    if (!l.visible) continue
+                                    val dd = Math.hypot((l.x - e.x).toDouble(), (l.y - e.y).toDouble()).toFloat()
+                                    if (dd < bd) { bd = dd; bestL = l }
+                                }
+                                bestL?.let { onMoonTap.invoke(it.name) }
+                            }
                             renderer.autoSpin = true
                             lastCount = 0
                         }

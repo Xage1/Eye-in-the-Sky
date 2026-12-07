@@ -80,6 +80,8 @@ fun App(prefs: SharedPreferences, night: Boolean, onNight: (Boolean) -> Unit) {
     var viewing by remember { mutableStateOf<ObjectTarget?>(null) }
     if (loggedIn && page == "lessons") {
         LessonsScreen(onBack = { page = "" })
+    } else if (loggedIn && page == "gallery") {
+        GalleryScreen(onBack = { page = "" })
     } else if (loggedIn && page == "about") {
         AboutScreen(onBack = { page = "" })
     } else if (loggedIn && inSky) {
@@ -92,7 +94,7 @@ fun App(prefs: SharedPreferences, night: Boolean, onNight: (Boolean) -> Unit) {
         }
     } else if (loggedIn) {
         HomeScreen(night = night, onNight = onNight, onOpenSky = { inSky = true },
-            onLessons = { page = "lessons" }, onAbout = { page = "about" }, onLogout = {
+            onLessons = { page = "lessons" }, onGallery = { page = "gallery" }, onAbout = { page = "about" }, onLogout = {
             Api.token = null
             prefs.edit().remove("token").apply()
             loggedIn = false
@@ -214,7 +216,8 @@ fun AuthScreen(onDone: () -> Unit) {
 
 @Composable
 fun HomeScreen(night: Boolean, onNight: (Boolean) -> Unit, onOpenSky: () -> Unit,
-               onLessons: () -> Unit, onAbout: () -> Unit, onLogout: () -> Unit) {
+               onLessons: () -> Unit, onAbout: () -> Unit, onLogout: () -> Unit,
+               onGallery: () -> Unit = {}) {
     var info by remember { mutableStateOf("Loading...") }
 
     LaunchedEffect(Unit) {
@@ -252,6 +255,8 @@ fun HomeScreen(night: Boolean, onNight: (Boolean) -> Unit, onOpenSky: () -> Unit
         Button(onClick = onOpenSky, modifier = Modifier.fillMaxWidth()) { Text("Open sky view") }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onLessons, modifier = Modifier.fillMaxWidth()) { Text("Lessons") }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(onClick = onGallery, modifier = Modifier.fillMaxWidth()) { Text("Spacecraft gallery") }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(onClick = onAbout, modifier = Modifier.fillMaxWidth()) { Text("About & credits") }
         Spacer(Modifier.height(12.dp))

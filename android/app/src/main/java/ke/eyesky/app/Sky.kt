@@ -103,9 +103,9 @@ class SkyBody(val name: String, val az: Double, val alt: Double)
 
 class Bodies(val planets: List<SkyBody>, val sats: List<SkyBody>, val iss: SkyBody?)
 
-private class Marker(val x: Float, val y: Float, val title: String, val detail: String, val kind: String = "")
+internal class Marker(val x: Float, val y: Float, val title: String, val detail: String, val kind: String = "")
 
-private val VIEWABLE = setOf("sun", "moon", "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "star", "iss", "sat")
+private val VIEWABLE = setOf("sun", "moon", "mercury", "venus", "mars", "jupiter", "saturn", "uranus", "neptune", "star", "iss", "sat", "dso")
 
 fun parseStars(j: JSONObject): List<SkyStar> {
     val arr = j.getJSONArray("stars")
@@ -173,7 +173,7 @@ fun starVectors(stars: List<SkyStar>, latDeg: Double, lonDeg: Double, nowMs: Lon
 }
 
 /** The camera: which way the phone's back points, and how world directions land on the screen. */
-private class Cam {
+internal class Cam {
     var xe = 0f; var xn = 0f; var xu = 0f      // screen-right in world East/North/Up
     var ye = 0f; var yn = 0f; var yu = 0f      // screen-up
     var fe = 0f; var fn = 0f; var fu = 0f      // pointing direction (out of the back)
@@ -314,6 +314,18 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
     val py = remember(stars) { FloatArray(stars.size) }
     val vis = remember(stars) { BooleanArray(stars.size) }
     val markers = remember { ArrayList<Marker>() }
+    val deep = remember { DeepSkyState(ctx.applicationContext) }
+    var showDeep by remember { mutableStateOf(alignPrefs.getBoolean("deep_on", true)) }
+    var showMw by remember { mutableStateOf(alignPrefs.getBoolean("mw_on", true)) }
+    var premium by remember { mutableStateOf(Premium.active) }
+    var showSearch by remember { mutableStateOf(false) }
+    var offer by remember { mutableStateOf<TravelOffer?>(null) }
+    var target by remember { mutableStateOf<SkyTarget?>(null) }
+    var virtName by remember { mutableStateOf<String?>(null) }
+    val realPos = remember { DoubleArray(2) }
+    var realManual by remember { mutableStateOf(false) }
+    var realNote by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { Premium.refresh(); premium = Premium.active }
     val cam = remember { Cam() }
     val textPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
@@ -516,9 +528,10 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
         }
     }
 
-    LaunchedEffect(lat, lon) {
-        val la = lat
-        val lo = lon
+    LaunchedEffect(lat, lon, virtName) {
+        // the phone's compass lives at the real place, even while we look at the sky from a virtual one
+        val la = if (virtName != null) realPos[0] else lat
+        val lo = if (virtName != null) realPos[1] else lon
         if (la != null && lo != null) {
             declDeg = GeomagneticField(
                 la.toFloat(), lo.toFloat(), altM.toFloat(), System.currentTimeMillis()
@@ -592,6 +605,83 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 starVectors(stars, la, lo, System.currentTimeMillis(), vec)
                 delay(1000)
             }
+        }
+    }
+
+    LaunchedEffect(lat, lon) {
+        val la = lat
+        val lo = lon
+        if (la != null && lo != null) {
+            while (true) {
+                deep.update(la, lo, System.currentTimeMillis())
+                delay(1000)
+            }
+        }
+    }
+
+    fun enterVirtual(name: String, la: Double, lo: Double) {
+        if (virtName == null) {
+            realPos[0] = lat ?: 0.0
+            realPos[1] = lon ?: 0.0
+            realManual = manual
+            realNote = locNote
+        }
+        virtName = name
+        manual = true
+        lat = la
+        lon = lo
+        locNote = "Virtual location: " + name
+        bodies = Bodies(emptyList(), emptyList(), null)
+    }
+
+    fun leaveVirtual() {
+        if (virtName == null) return
+        virtName = null
+        manual = realManual
+        lat = realPos[0]
+        lon = realPos[1]
+        locNote = realNote
+        bodies = Bodies(emptyList(), emptyList(), null)
+        target = null
+    }
+
+    fun handlePick(h: SkyHit) {
+        val la = lat
+        val lo = lon
+        if (la == null || lo == null) return
+        val now = System.currentTimeMillis()
+        var ra = h.ra
+        var dec = h.dec
+        var cur: AltAz? = null
+        if (h.bodyName != null) {
+            val all = ArrayList<SkyBody>(bodies.planets)
+            all.addAll(bodies.sats)
+            bodies.iss?.let { all.add(it) }
+            val b = all.firstOrNull { it.name.equals(h.bodyName, ignoreCase = true) }
+            if (b != null) {
+                cur = AltAz(b.alt, b.az)
+                val rd = raDecOf(b.alt, b.az, la, lo, now)
+                ra = rd[0]
+                dec = rd[1]
+            }
+        }
+        if (cur == null && ra != null && dec != null) cur = altAzOf(ra, dec, la, lo, now)
+        val tg = SkyTarget(h.title, h.kind, ra, dec, h.bodyName)
+        if (cur == null) {
+            android.widget.Toast.makeText(ctx, h.title + " is not above your horizon right now.", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        if (cur.alt >= 3.0) {
+            target = tg
+            selected = Triple(h.title, h.subtitle + "\nalt " + cur.alt.roundToInt() + DEG + "   az " + cur.az.roundToInt() + DEG, h.kind)
+        } else if (h.isSat || ra == null || dec == null) {
+            android.widget.Toast.makeText(
+                ctx, h.title + " moves fast and is below your horizon now. Search again when it is above.",
+                android.widget.Toast.LENGTH_LONG
+            ).show()
+        } else {
+            val needDark = h.bodyName?.equals("sun", ignoreCase = true) != true
+            offer = TravelOffer(tg, SkyTravel.plansFor(ra, dec, now, needDark))
         }
     }
 
@@ -712,8 +802,11 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             val sunB = bodies.planets.firstOrNull { it.name.equals("sun", ignoreCase = true) }
             val day: Float = if (arOn || sunB == null) 0f else ((sunB.alt + 12.0) / 18.0).coerceIn(0.0, 1.0).toFloat()
             if (day > 0f) {
-                drawRect(Color(0xFF2F6FB8).copy(alpha = 0.88f * day))
+                drawRect(Color(0xFF2F6FB8).copy(alpha = 0.38f * day))
             }
+
+            if (showMw && !arActive) drawMilkyWay(deep, cam, day)
+            if (showDeep) drawDeepSky(deep, cam, day, arActive, density, textPaint, markers)
 
             // constellation lines and names
             val cd0 = conData
@@ -764,7 +857,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                     continue
                 }
                 val m = stars[i].mag
-                if (day > 0f && m > 6f - 6.5f * day) { vis[i] = false; continue }
+                if (day > 0f && m > 6.5f - 2f * day) { vis[i] = false; continue }
                 val r = max(0.7f, 3.4f - 0.45f * m) * density
                 val a = (1.0f - 0.09f * m).coerceIn(0.35f, 1f)
                 if (m < 1.0f) {
@@ -874,6 +967,12 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 }
             }
 
+            target?.let { tg ->
+                val laG = lat
+                val loG = lon
+                if (laG != null && loG != null) drawTargetGuide(tg, bodies, laG, loG, cam, density, gold, textPaint, System.currentTimeMillis())
+            }
+
             // centre reticle
             drawCircle(ink.copy(alpha = 0.3f), 18f * density, Offset(w / 2f, h / 2f), style = Stroke(1.2f * density))
         }
@@ -950,9 +1049,56 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                     showLines = !showLines
                     locPrefs.edit().putBoolean("con_lines", showLines).apply()
                 })
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (premium) "Search \u2726" else "Search (Premium)", color = gold,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { showSearch = true }.padding(horizontal = 8.dp, vertical = 2.dp))
+                Text(if (showDeep) "Deep sky: on" else "Deep sky: off", color = cyan,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable {
+                        showDeep = !showDeep
+                        alignPrefs.edit().putBoolean("deep_on", showDeep).apply()
+                    }.padding(horizontal = 8.dp, vertical = 2.dp))
+                Text(if (showMw) "Milky Way: on" else "Milky Way: off", color = cyan,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable {
+                        showMw = !showMw
+                        alignPrefs.edit().putBoolean("mw_on", showMw).apply()
+                    }.padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            if (virtName != null) {
+                Text("Return to my location", color = gold, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clickable { leaveVirtual() }.padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            if (target != null) {
+                Text("Clear target: " + (target?.title ?: ""), color = dim, style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { target = null }.padding(horizontal = 8.dp, vertical = 2.dp))
+            }
         }
         }
         if (showWeather) WeatherDialog(lat, lon) { showWeather = false }
+        if (showSearch) {
+            SkySearchDialog(premium, stars, bodies, deep.items, { showSearch = false }) { h ->
+                showSearch = false
+                handlePick(h)
+            }
+        }
+        offer?.let { o ->
+            TravelDialog(
+                o,
+                onGo = { p ->
+                    offer = null
+                    enterVirtual(p.name, p.lat, p.lon)
+                    target = o.target
+                    selected = Triple(
+                        o.target.title,
+                        "Viewing from " + p.name + "\nrises to " + p.objAlt.roundToInt() + DEG + " there",
+                        o.target.kind
+                    )
+                },
+                onDismiss = { offer = null }
+            )
+        }
 
         // messages and the tap card
         Column(

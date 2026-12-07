@@ -40,7 +40,8 @@ private suspend fun fetchWeather(lat: Double, lon: Double): JSONObject = withCon
     weatherClient.newCall(b.build()).execute().use { r ->
         val text = r.body?.string().orEmpty()
         if (!r.isSuccessful) throw Exception("Server said HTTP " + r.code)
-        JSONObject(text)
+        val root = JSONObject(text)
+        root.optJSONObject("visibility") ?: root
     }
 }
 
