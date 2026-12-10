@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import org.json.JSONArray
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.asin
 import kotlin.math.atan2
@@ -298,6 +299,7 @@ internal fun DrawScope.drawDeepSky(
     paint.textAlign = android.graphics.Paint.Align.LEFT
     paint.isFakeBoldText = false
     paint.textSize = 11f * density
+    val cand = ArrayList<LabelCand>()
     for (i in items.indices) {
         val tu = v[3 * i + 2]
         if (tu < 0f || !cam.project(v[3 * i], v[3 * i + 1], tu)) continue
@@ -322,11 +324,11 @@ internal fun DrawScope.drawDeepSky(
         val ring = max(rad * 0.55f, 6f * density)
         drawCircle(col.copy(alpha = 0.55f * k), ring, Offset(x, y), style = Stroke(1.1f * density))
         val named = d.name.isNotEmpty() || d.id.startsWith("M")
-        if (d.mag <= 7.8f || (named && d.mag <= 9.5f) || d.sizeArcmin > 90f) {
-            paint.color = col.copy(alpha = 0.9f * k).toArgb()
-            drawContext.canvas.nativeCanvas.drawText(
-                if (d.name.isNotEmpty()) d.name else d.id, x + ring + 3f * density, y + 4f * density, paint
-            )
+        val nearC = abs(x - size.width * 0.5f) < size.width * 0.3f && abs(y - size.height * 0.5f) < size.height * 0.18f
+        val show = d.sizeArcmin > 90f || (named && d.mag <= 8.6f) || d.mag <= 6.2f || (nearC && (named || d.mag <= 9.5f))
+        if (show) {
+            cand.add(LabelCand(d.mag - (if (named) 2f else 0f), if (d.name.isNotEmpty()) d.name else d.id,
+                x + ring + 3f * density, y + 4f * density, col))
         }
         val alt = Math.toDegrees(asin(tu.toDouble())).roundToInt()
         var az = Math.toDegrees(atan2(v[3 * i].toDouble(), v[3 * i + 1].toDouble()))
@@ -344,6 +346,34 @@ internal fun DrawScope.drawDeepSky(
             )
         )
     }
+    // names: brightest first, and a label that would sit on top of another is dropped
+    cand.sortBy { it.pr }
+    val placed = ArrayList<FloatArray>()
+    var drawn = 0
+    for (c in cand) {
+        if (drawn >= 45) break
+        val w = paint.measureText(c.text)
+        val h = 13f * density
+        val l = c.x
+        val t = c.y - h + 3f * density
+        var hit = false
+        for (r in placed) {
+            if (l < r[2] && l + w > r[0] && t < r[3] && t + h > r[1]) { hit = true; break }
+        }
+        if (hit) continue
+        placed.add(floatArrayOf(l, t, l + w, t + h))
+        drawn++
+        paint.color = c.col.copy(alpha = 0.9f * k).toArgb()
+        drawContext.canvas.nativeCanvas.drawText(c.text, c.x, c.y, paint)
+    }
+}
+
+private class LabelCand(val pr: Float, val text: String, val x: Float, val y: Float, val col: Color)
+
+/** Height of the Sun above the horizon in degrees, used to shade the sky when time-travelling. */
+fun sunAltitude(latDeg: Double, lonDeg: Double, nowMs: Long): Double {
+    val s = sunRaDec(nowMs)
+    return altAzOf(s[0], s[1], latDeg, lonDeg, nowMs).alt
 }
 
 // ------------------------------------------------------------------ the lock-on pointer

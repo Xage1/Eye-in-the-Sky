@@ -326,6 +326,9 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
     var realManual by remember { mutableStateOf(false) }
     var realNote by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { Premium.refresh(); premium = Premium.active }
+    var timeOffsetMs by remember { mutableStateOf(0L) }
+    var showTime by remember { mutableStateOf(false) }
+    fun skyNow(): Long = System.currentTimeMillis() + timeOffsetMs
     val cam = remember { Cam() }
     val textPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
@@ -602,7 +605,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
         val lo = lon
         if (la != null && lo != null && stars.isNotEmpty()) {
             while (true) {
-                starVectors(stars, la, lo, System.currentTimeMillis(), vec)
+                starVectors(stars, la, lo, skyNow(), vec)
                 delay(1000)
             }
         }
@@ -613,7 +616,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
         val lo = lon
         if (la != null && lo != null) {
             while (true) {
-                deep.update(la, lo, System.currentTimeMillis())
+                deep.update(la, lo, skyNow())
                 delay(1000)
             }
         }
@@ -665,7 +668,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 dec = rd[1]
             }
         }
-        if (cur == null && ra != null && dec != null) cur = altAzOf(ra, dec, la, lo, now)
+        if (cur == null && ra != null && dec != null) cur = altAzOf(ra, dec, la, lo, skyNow())
         val tg = SkyTarget(h.title, h.kind, ra, dec, h.bodyName)
         if (cur == null) {
             android.widget.Toast.makeText(ctx, h.title + " is not above your horizon right now.", android.widget.Toast.LENGTH_LONG).show()
@@ -681,9 +684,12 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             ).show()
         } else {
             val needDark = h.bodyName?.equals("sun", ignoreCase = true) != true
-            offer = TravelOffer(tg, SkyTravel.plansFor(ra, dec, now, needDark))
+            offer = TravelOffer(tg, SkyTravel.plansFor(ra, dec, skyNow(), needDark))
         }
     }
+
+    // while time-travelling the live planets, Sun, Moon and satellites would be wrong, so they are not drawn
+    val shownBodies = if (timeOffsetMs != 0L) Bodies(emptyList(), emptyList(), null) else bodies
 
     Box(Modifier.fillMaxSize().background(if (arActive) Color.Transparent else bg)) {
         if (arOn && camGranted) {
@@ -799,8 +805,13 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             }
 
             // daylight sky: tint the map as the Sun climbs (never over the camera view)
-            val sunB = bodies.planets.firstOrNull { it.name.equals("sun", ignoreCase = true) }
-            val day: Float = if (arOn || sunB == null) 0f else ((sunB.alt + 12.0) / 18.0).coerceIn(0.0, 1.0).toFloat()
+            val sunB = shownBodies.planets.firstOrNull { it.name.equals("sun", ignoreCase = true) }
+            val laS = lat
+            val loS = lon
+            val day: Float = if (arOn) 0f
+            else if (timeOffsetMs != 0L && laS != null && loS != null) ((sunAltitude(laS, loS, skyNow()) + 12.0) / 18.0).coerceIn(0.0, 1.0).toFloat()
+            else if (sunB == null) 0f
+            else ((sunB.alt + 12.0) / 18.0).coerceIn(0.0, 1.0).toFloat()
             if (day > 0f) {
                 drawRect(Color(0xFF2F6FB8).copy(alpha = 0.38f * day))
             }
@@ -813,7 +824,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             val laL = lat
             val loL = lon
             if (showLines && cd0 != null && laL != null && loL != null) {
-                conVectors(cd0, laL, loL, System.currentTimeMillis())
+                conVectors(cd0, laL, loL, skyNow())
                 val cv = cd0.vec
                 java.util.Arrays.fill(cd0.sumX, 0f)
                 java.util.Arrays.fill(cd0.sumY, 0f)
@@ -909,7 +920,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             }
 
             // Sun, Moon and planets
-            for (b in bodies.planets) {
+            for (b in shownBodies.planets) {
                 if (b.alt < -1.0 || !cam.project(enuE(b.alt, b.az), enuN(b.alt, b.az), enuU(b.alt))) continue
                 val lname = b.name.lowercase()
                 val rad: Float
@@ -943,7 +954,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             }
 
             // satellites and the ISS (cyan = moving, live)
-            for (s in bodies.sats) {
+            for (s in shownBodies.sats) {
                 if (s.alt < 0.0 || !cam.project(enuE(s.alt, s.az), enuN(s.alt, s.az), enuU(s.alt))) continue
                 drawCircle(cyan, 2.4f * density, Offset(cam.outX, cam.outY))
                 markers.add(
@@ -951,7 +962,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                         "Satellite\nalt " + s.alt.roundToInt() + DEG + "   az " + s.az.roundToInt() + DEG, "sat:" + s.name)
                 )
             }
-            bodies.iss?.let { s ->
+            shownBodies.iss?.let { s ->
                 if (s.alt >= 0.0 && cam.project(enuE(s.alt, s.az), enuN(s.alt, s.az), enuU(s.alt))) {
                     drawCircle(cyan.copy(alpha = 0.2f), 14f * density, Offset(cam.outX, cam.outY))
                     drawCircle(cyan, 7f * density, Offset(cam.outX, cam.outY), style = Stroke(2f * density))
@@ -970,7 +981,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             target?.let { tg ->
                 val laG = lat
                 val loG = lon
-                if (laG != null && loG != null) drawTargetGuide(tg, bodies, laG, loG, cam, density, gold, textPaint, System.currentTimeMillis())
+                if (laG != null && loG != null) drawTargetGuide(tg, bodies, laG, loG, cam, density, gold, textPaint, skyNow())
             }
 
             // centre reticle
@@ -1001,7 +1012,7 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 val pl = pointAt[1]
                 var best: SkyBody? = null
                 var bestD = 1e9
-                for (b in bodies.planets) {
+                for (b in shownBodies.planets) {
                     if (b.alt < 3.0) continue
                     val c = sin(Math.toRadians(pl)) * sin(Math.toRadians(b.alt)) +
                         cos(Math.toRadians(pl)) * cos(Math.toRadians(b.alt)) * cos(Math.toRadians(b.az - pa))
@@ -1052,27 +1063,35 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (premium) "Search \u2726" else "Search (Premium)", color = gold,
                     style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.clickable { showSearch = true }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    modifier = Modifier.clickable { showSearch = true }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
                 Text(if (showDeep) "Deep sky: on" else "Deep sky: off", color = cyan,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.clickable {
                         showDeep = !showDeep
                         alignPrefs.edit().putBoolean("deep_on", showDeep).apply()
-                    }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
                 Text(if (showMw) "Milky Way: on" else "Milky Way: off", color = cyan,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.clickable {
                         showMw = !showMw
                         alignPrefs.edit().putBoolean("mw_on", showMw).apply()
-                    }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+                Text("Time \u23F1", color = cyan,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable { showTime = true }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            if (timeOffsetMs != 0L) {
+                Text("Time travel: " + timeLabel(skyNow()) + "  (tap to return to now)", color = gold,
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.clickable { timeOffsetMs = 0L }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
             if (virtName != null) {
                 Text("Return to my location", color = gold, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.clickable { leaveVirtual() }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    modifier = Modifier.clickable { leaveVirtual() }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
             if (target != null) {
                 Text("Clear target: " + (target?.title ?: ""), color = dim, style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.clickable { target = null }.padding(horizontal = 8.dp, vertical = 2.dp))
+                    modifier = Modifier.clickable { target = null }.background(Color(0x77000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
         }
         }
@@ -1082,6 +1101,9 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                 showSearch = false
                 handlePick(h)
             }
+        }
+        if (showTime) {
+            TimeDialog(timeOffsetMs, target, lat, lon, { timeOffsetMs = it }, { showTime = false })
         }
         offer?.let { o ->
             TravelDialog(
@@ -1095,6 +1117,22 @@ fun SkyScreen(onBack: () -> Unit, onOpenObject: (String, String, String) -> Unit
                         "Viewing from " + p.name + "\nrises to " + p.objAlt.roundToInt() + DEG + " there",
                         o.target.kind
                     )
+                },
+                waitText = remember(o) { waitLabel(o.target, lat, lon, System.currentTimeMillis()) },
+                onWait = {
+                    val wra = o.target.ra
+                    val wdec = o.target.dec
+                    val wla = lat
+                    val wlo = lon
+                    if (wra != null && wdec != null && wla != null && wlo != null) {
+                        val wt = bestTime(wra, wdec, wla, wlo, System.currentTimeMillis())
+                        if (wt != null) {
+                            timeOffsetMs = wt - System.currentTimeMillis()
+                            target = o.target
+                            selected = Triple(o.target.title, "Viewing at " + timeLabel(wt) + "\nfrom where you are", o.target.kind)
+                            offer = null
+                        }
+                    }
                 },
                 onDismiss = { offer = null }
             )

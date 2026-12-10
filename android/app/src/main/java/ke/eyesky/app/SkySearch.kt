@@ -227,7 +227,10 @@ fun SkySearchDialog(
 }
 
 @Composable
-fun TravelDialog(offer: TravelOffer, onGo: (TravelPlan) -> Unit, onDismiss: () -> Unit) {
+fun TravelDialog(
+    offer: TravelOffer, onGo: (TravelPlan) -> Unit, onDismiss: () -> Unit,
+    waitText: String? = null, onWait: () -> Unit = {}
+) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(offer.target.title + " is below your horizon") },
@@ -249,6 +252,12 @@ fun TravelDialog(offer: TravelOffer, onGo: (TravelPlan) -> Unit, onDismiss: () -
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+                if (waitText != null) {
+                    HorizontalDivider()
+                    TextButton(onClick = onWait, modifier = Modifier.fillMaxWidth()) {
+                        Text(waitText, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
